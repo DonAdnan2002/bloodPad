@@ -1,0 +1,14 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bloodpad
+
+target/
+.opencode-review.diff
+.opencode-prescan.txt
+

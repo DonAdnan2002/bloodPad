@@ -1,0 +1,26 @@
+namespace bloodpad
+
+@derive(Copy, std.Eq)
+pub enum SmokeMsg { Quit }
+
+@derive(Copy)
+pub struct SmokeState { count: u64 = 0u64 }
+
+priv fn draw_smoke(_s: SmokeState, mut v: ui.View<SmokeMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
+        v.text("hello", "BloodPad++ smoke", ui.StyleId.none())
+        v.key(ui.KeyIn.Escape, ui.Mods {}, SmokeMsg.Quit)
+    }
+}
+
+priv fn on_smoke(mut _s: SmokeState, move msg: SmokeMsg, mut cmds: ui.Cmds<SmokeMsg>) {
+    match move msg {
+        SmokeMsg.Quit => cmds.quit()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.app.run("BloodPad++", 960.0, 640.0, SmokeState {}, draw_smoke, on_smoke)
+    }
+}
