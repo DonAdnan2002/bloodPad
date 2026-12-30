@@ -1,0 +1,354 @@
+namespace bloodpad
+
+@derive(Copy, std.Eq)
+pub enum HostAction { None, OpenDialog, Save, SaveAs, CopyClip, CutClip, PasteClip, Quit }
+
+pub struct UiState { pub app: EditorApp, pub pending: HostAction, pub dragging: bool, pub viewport_w: f32 = 1140.0, pub viewport_h: f32 = 680.0, pub last_title: str = "" }
+
+pub enum EditorMsg {
+    NewTab, RequestOpen, RequestSave, RequestSaveAs, SwitchTab { idx: u64 }, CloseTab { idx: u64 }, CycleTab { delta: i64 },
+    Undo, Redo, RequestCopy, RequestCut, RequestPaste, SelectAll,
+    ToggleFind, ToggleReplace, ToggleGoto, CloseBars, ToggleCase,
+    SetFind { text: str }, SetReplace { text: str }, SetGoto { text: str },
+    FindNext, FindPrev, ReplaceOne, ReplaceAll, ApplyGoto,
+    ToggleTheme, ToggleWrap, ZoomIn, ZoomOut, ZoomReset, CycleLang, ToggleEol,
+    KeyPress { key: ui.KeyIn, mods: ui.Mods }, TextInput { text: str },
+    PointerDown { x: f32, y: f32, shift: bool }, PointerMove { x: f32, y: f32 }, PointerUp, Wheel { dy: f32 },
+    SetFocus { area: FocusArea }, Noop,
+}
+
+priv struct Palette { bg: ui.Color, gutter: ui.Color, gutter_num: ui.Color, bar: ui.Color, tab_act: ui.Color, tab_inact: ui.Color, accent: ui.Color, text: ui.Color, cur_line: ui.Color, sel: ui.Color, match_c: ui.Color, match_act: ui.Color, caret: ui.Color, border: ui.Color }
+
+priv fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            bg: ui.Color.srgb(40u8, 44u8, 52u8, 1.0), gutter: ui.Color.srgb(33u8, 37u8, 43u8, 1.0), gutter_num: ui.Color.srgb(92u8, 99u8, 112u8, 1.0),
+            bar: ui.Color.srgb(33u8, 37u8, 43u8, 1.0), tab_act: ui.Color.srgb(40u8, 44u8, 52u8, 1.0), tab_inact: ui.Color.srgb(33u8, 37u8, 43u8, 1.0),
+            accent: ui.Color.srgb(82u8, 139u8, 255u8, 1.0), text: ui.Color.srgb(171u8, 178u8, 191u8, 1.0), cur_line: ui.Color.srgb(44u8, 49u8, 58u8, 1.0),
+            sel: ui.Color.srgb(62u8, 68u8, 81u8, 0.75), match_c: ui.Color.srgb(229u8, 192u8, 123u8, 0.40), match_act: ui.Color.srgb(229u8, 192u8, 123u8, 0.85),
+            caret: ui.Color.srgb(82u8, 139u8, 255u8, 1.0), border: ui.Color.srgb(24u8, 26u8, 31u8, 1.0),
+        }
+    } else {
+        Palette {
+            bg: ui.Color.srgb(255u8, 255u8, 255u8, 1.0), gutter: ui.Color.srgb(240u8, 240u8, 240u8, 1.0), gutter_num: ui.Color.srgb(128u8, 128u8, 128u8, 1.0),
+            bar: ui.Color.srgb(238u8, 238u8, 242u8, 1.0), tab_act: ui.Color.srgb(255u8, 255u8, 255u8, 1.0), tab_inact: ui.Color.srgb(230u8, 230u8, 230u8, 1.0),
+            accent: ui.Color.srgb(0u8, 122u8, 204u8, 1.0), text: ui.Color.srgb(0u8, 0u8, 0u8, 1.0), cur_line: ui.Color.srgb(232u8, 242u8, 254u8, 1.0),
+            sel: ui.Color.srgb(173u8, 214u8, 255u8, 0.75), match_c: ui.Color.srgb(255u8, 255u8, 150u8, 0.70), match_act: ui.Color.srgb(255u8, 200u8, 0u8, 0.90),
+            caret: ui.Color.srgb(0u8, 0u8, 0u8, 1.0), border: ui.Color.srgb(204u8, 204u8, 204u8, 1.0),
+        }
+    }
+}
+
+priv fn token_color(kind: TokenKind, dark: bool) -> ui.Color {
+    if dark {
+        match kind {
+            .Keyword => ui.Color.srgb(198u8, 120u8, 221u8, 1.0), .TypeName => ui.Color.srgb(229u8, 192u8, 123u8, 1.0),
+            .StringLit => ui.Color.srgb(152u8, 195u8, 121u8, 1.0), .Comment => ui.Color.srgb(92u8, 99u8, 112u8, 1.0),
+            .NumberLit => ui.Color.srgb(209u8, 154u8, 102u8, 1.0), .FuncName => ui.Color.srgb(97u8, 175u8, 239u8, 1.0),
+            .Operator => ui.Color.srgb(86u8, 182u8, 194u8, 1.0), _ => ui.Color.srgb(171u8, 178u8, 191u8, 1.0),
+        }
+    } else {
+        match kind {
+            .Keyword => ui.Color.srgb(0u8, 0u8, 255u8, 1.0), .TypeName => ui.Color.srgb(43u8, 145u8, 175u8, 1.0),
+            .StringLit => ui.Color.srgb(163u8, 21u8, 21u8, 1.0), .Comment => ui.Color.srgb(0u8, 128u8, 0u8, 1.0),
+            .NumberLit => ui.Color.srgb(9u8, 134u8, 88u8, 1.0), .FuncName => ui.Color.srgb(116u8, 83u8, 31u8, 1.0),
+            _ => ui.Color.srgb(0u8, 0u8, 0u8, 1.0),
+        }
+    }
+}
+
+priv fn fmt_num(n: u64) -> str {
+    let s: str = ""
+    std.text.push_u64(mut s, n)
+    s
+}
+
+priv fn apply_pointer(mut s: UiState, x: f32, y: f32, extend: bool) {
+    if s.app.tabs.len() == 0u64 { return }
+    let (line_h, char_w, gutter_w) = (s.app.font_size * 1.48, s.app.font_size * 0.60, 54.0f32)
+    let (rel_y, rel_x) = (if y > 0.0 { y } else { 0.0 }, if x > gutter_w { x - gutter_w } else { 0.0 })
+    let act = s.app.active
+    let line = s.app.tabs[act].scroll_line + (rel_y / line_h).to_u64()
+    let max_line = if s.app.tabs[act].buf.lines.len() == 0u64 { 0u64 } else { s.app.tabs[act].buf.lines.len() - 1u64 }
+    let target_line = if line > max_line { max_line } else { line }
+    let line_str = s.app.tabs[act].buf.lines[target_line]
+    set_caret(mut s.app.tabs[act].buf, target_line, byte_col_from_visual(line_str, (rel_x / char_w).to_u64()), extend)
+}
+
+priv fn handle_key(mut s: UiState, key: ui.KeyIn, mods: ui.Mods, visible_rows: u64) {
+    if s.app.tabs.len() == 0u64 { return }
+    let act = s.app.active
+    if mods.ctrl {
+        match key {
+            .Char('n') | .Char('N') => new_tab(mut s.app), .Char('o') | .Char('O') => s.pending = HostAction.OpenDialog,
+            .Char('s') | .Char('S') => s.pending = if mods.shift { HostAction.SaveAs } else { HostAction.Save },
+            .Char('w') | .Char('W') => close_tab(mut s.app, act), .Char('a') | .Char('A') => select_all(mut s.app.tabs[act].buf),
+            .Char('z') | .Char('Z') => { undo(mut s.app.tabs[act].buf); () }, .Char('y') | .Char('Y') => { redo(mut s.app.tabs[act].buf); () },
+            .Char('c') | .Char('C') => s.pending = HostAction.CopyClip, .Char('x') | .Char('X') => s.pending = HostAction.CutClip,
+            .Char('v') | .Char('V') => s.pending = HostAction.PasteClip,
+            .Char('f') | .Char('F') => { s.app.show_find = !s.app.show_find; if s.app.show_find { s.app.focus = FocusArea.FindInput; refresh_matches(mut s.app) } },
+            .Char('h') | .Char('H') => { s.app.show_replace = !s.app.show_replace; if s.app.show_replace { s.app.show_find = true; s.app.focus = FocusArea.ReplaceInput; refresh_matches(mut s.app) } },
+            .Char('g') | .Char('G') => { s.app.show_goto = !s.app.show_goto; if s.app.show_goto { s.app.focus = FocusArea.GotoInput } },
+            .Char('d') | .Char('D') => duplicate_line(mut s.app.tabs[act].buf), .Char('l') | .Char('L') => delete_line(mut s.app.tabs[act].buf),
+            .Char('/') => toggle_line_comment(mut s.app.tabs[act].buf, lang_comment_prefix(s.app.tabs[act].lang)),
+            .Char('=') | .Char('+') => zoom_in(mut s.app), .Char('-') => zoom_out(mut s.app), .Char('0') => zoom_reset(mut s.app),
+            .Tab => cycle_tab(mut s.app, if mods.shift { -1i64 } else { 1i64 }), _ => (),
+        }
+        return
+    }
+    if mods.opt {
+        match key {
+            .Up => move_line_up(mut s.app.tabs[act].buf), .Down => move_line_down(mut s.app.tabs[act].buf), _ => (),
+        }
+        return
+    }
+    match key {
+        .Escape => { s.app.show_find = false; s.app.show_replace = false; s.app.show_goto = false; s.app.focus = FocusArea.Editor },
+        .F(3u8) => if mods.shift { jump_prev_match(mut s.app) } else { jump_next_match(mut s.app) },
+        .Left => move_left(mut s.app.tabs[act].buf, mods.shift), .Right => move_right(mut s.app.tabs[act].buf, mods.shift),
+        .Up => move_up(mut s.app.tabs[act].buf, mods.shift), .Down => move_down(mut s.app.tabs[act].buf, mods.shift),
+        .Home => move_home(mut s.app.tabs[act].buf, mods.shift), .End => move_end(mut s.app.tabs[act].buf, mods.shift),
+        .PageUp => page_up(mut s.app.tabs[act].buf, visible_rows, mods.shift), .PageDown => page_down(mut s.app.tabs[act].buf, visible_rows, mods.shift),
+        .Backspace => backspace(mut s.app.tabs[act].buf), .Delete => delete_forward(mut s.app.tabs[act].buf),
+        .Enter => insert_newline_auto_indent(mut s.app.tabs[act].buf), .Tab => insert_tab(mut s.app.tabs[act].buf),
+        _ => (),
+    }
+}
+
+pub fn update_editor_ui(mut s: UiState, move msg: EditorMsg, move cmds: ui.Cmds<EditorMsg>) -> ui.Cmds<EditorMsg> {
+    let visible_rows = if s.viewport_h > 100.0 { ((s.viewport_h - 100.0) / (s.app.font_size * 1.48)).to_u64() } else { 20u64 }
+    let follow_caret = true
+    match move msg {
+        EditorMsg.NewTab => new_tab(mut s.app), EditorMsg.RequestOpen => s.pending = HostAction.OpenDialog,
+        EditorMsg.RequestSave => s.pending = HostAction.Save, EditorMsg.RequestSaveAs => s.pending = HostAction.SaveAs,
+        EditorMsg.SwitchTab { idx } => switch_tab(mut s.app, idx), EditorMsg.CloseTab { idx } => close_tab(mut s.app, idx),
+        EditorMsg.CycleTab { delta } => cycle_tab(mut s.app, delta), EditorMsg.Noop => (),
+        EditorMsg.Undo => { if s.app.tabs.len() > 0u64 { undo(mut s.app.tabs[s.app.active].buf); () } },
+        EditorMsg.Redo => { if s.app.tabs.len() > 0u64 { redo(mut s.app.tabs[s.app.active].buf); () } },
+        EditorMsg.RequestCopy => s.pending = HostAction.CopyClip, EditorMsg.RequestCut => s.pending = HostAction.CutClip,
+        EditorMsg.RequestPaste => s.pending = HostAction.PasteClip,
+        EditorMsg.SelectAll => { if s.app.tabs.len() > 0u64 { select_all(mut s.app.tabs[s.app.active].buf) } },
+        EditorMsg.ToggleFind => { s.app.show_find = !s.app.show_find; if s.app.show_find { s.app.focus = FocusArea.FindInput; refresh_matches(mut s.app) } },
+        EditorMsg.ToggleReplace => { s.app.show_replace = !s.app.show_replace; if s.app.show_replace { s.app.show_find = true; s.app.focus = FocusArea.ReplaceInput; refresh_matches(mut s.app) } },
+        EditorMsg.ToggleGoto => { s.app.show_goto = !s.app.show_goto; if s.app.show_goto { s.app.focus = FocusArea.GotoInput } },
+        EditorMsg.CloseBars => {
+            if s.app.show_find || s.app.show_replace || s.app.show_goto {
+                s.app.show_find = false
+                s.app.show_replace = false
+                s.app.show_goto = false
+                s.app.focus = FocusArea.Editor
+            } else if s.app.tabs.len() > 0u64 {
+                clear_selection(mut s.app.tabs[s.app.active].buf)
+            }
+        },
+        EditorMsg.ToggleCase => { s.app.case_sensitive = !s.app.case_sensitive; refresh_matches(mut s.app) },
+        EditorMsg.SetFind { text } => { s.app.find_query = text; refresh_matches(mut s.app) },
+        EditorMsg.SetReplace { text } => s.app.replace_text = text, EditorMsg.SetGoto { text } => s.app.goto_text = text,
+        EditorMsg.FindNext => jump_next_match(mut s.app), EditorMsg.FindPrev => jump_prev_match(mut s.app),
+        EditorMsg.ReplaceOne => replace_current_match(mut s.app), EditorMsg.ReplaceAll => replace_all_matches(mut s.app),
+        EditorMsg.ApplyGoto => { apply_goto_line(mut s.app); () },
+        EditorMsg.ToggleTheme => toggle_theme(mut s.app), EditorMsg.ToggleWrap => toggle_wrap(mut s.app),
+        EditorMsg.ZoomIn => zoom_in(mut s.app), EditorMsg.ZoomOut => zoom_out(mut s.app), EditorMsg.ZoomReset => zoom_reset(mut s.app),
+        EditorMsg.CycleLang => cycle_lang(mut s.app), EditorMsg.ToggleEol => toggle_eol(mut s.app),
+        EditorMsg.SetFocus { area } => s.app.focus = area, EditorMsg.PointerUp => s.dragging = false,
+        EditorMsg.TextInput { text } => { if s.app.focus == FocusArea.Editor && s.app.tabs.len() > 0u64 { insert_text(mut s.app.tabs[s.app.active].buf, text) } },
+        EditorMsg.KeyPress { key, mods } => handle_key(mut s, key, mods, visible_rows),
+        EditorMsg.PointerDown { x, y, shift } => { s.app.focus = FocusArea.Editor; s.dragging = true; apply_pointer(mut s, x, y, shift) },
+        EditorMsg.PointerMove { x, y } => { if s.dragging { apply_pointer(mut s, x, y, true) } },
+        EditorMsg.Wheel { dy } => {
+            follow_caret = false
+            if s.app.tabs.len() > 0u64 {
+                let act = s.app.active
+                let max_scroll = if s.app.tabs[act].buf.lines.len() > 1u64 { s.app.tabs[act].buf.lines.len() - 1u64 } else { 0u64 }
+                if dy > 0.0 {
+                    let next = s.app.tabs[act].scroll_line + 3u64
+                    s.app.tabs[act].scroll_line = if next > max_scroll { max_scroll } else { next }
+                } else if dy < 0.0 {
+                    s.app.tabs[act].scroll_line = if s.app.tabs[act].scroll_line > 3u64 { s.app.tabs[act].scroll_line - 3u64 } else { 0u64 }
+                }
+            }
+        },
+    }
+    if follow_caret && s.app.tabs.len() > 0u64 { ensure_caret_visible(mut s.app, visible_rows) }
+    move cmds
+}
+
+pub fn draw_editor_ui(s: UiState, mut v: ui.View<EditorMsg>) {
+    let pal = palette(s.app.dark_theme)
+    let (f_btn, f_txt) = (ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD, explicit_face: true, align: ui.TextAlign.Center }, ui.Font { size_pt: 11.0, face: ui.FACE_REGULAR, explicit_face: true, align: ui.TextAlign.Left })
+    let (f_code, f_num) = (ui.Font { size_pt: s.app.font_size, face: ui.FACE_MONO, explicit_face: true, align: ui.TextAlign.Left }, ui.Font { size_pt: s.app.font_size, face: ui.FACE_MONO, explicit_face: true, align: ui.TextAlign.Right })
+    let (st_btn, st_close) = (v.style(ui.Style { bg: .Some(pal.bar), color: .Some(pal.text), border: .Some(pal.border), border_w: 1.0, radius: 4.0, pad: ui.Insets.xy(8.0, 4.0), font: f_btn }), v.style(ui.Style { bg: .Some(pal.bar), color: .Some(pal.text), radius: 3.0, pad: ui.Insets.xy(4.0, 2.0), font: f_btn }))
+    let (st_tab_act, st_tab_inact) = (v.style(ui.Style { bg: .Some(pal.tab_act), color: .Some(pal.accent), border: .Some(pal.accent), border_w: 1.0, radius: 4.0, pad: ui.Insets.xy(10.0, 4.0), font: f_btn }), v.style(ui.Style { bg: .Some(pal.tab_inact), color: .Some(pal.text), border: .Some(pal.border), border_w: 1.0, radius: 4.0, pad: ui.Insets.xy(10.0, 4.0), font: f_txt }))
+    let (st_bar, st_stat) = (v.style(ui.Style { bg: .Some(pal.bar), border: .Some(pal.border), border_w: 1.0, pad: ui.Insets.xy(6.0, 3.0) }), v.style(ui.Style { bg: .Some(pal.bar), border: .Some(pal.border), border_w: 1.0, pad: ui.Insets.xy(10.0, 2.0) }))
+    let (st_txt, st_stat_btn) = (v.style(ui.Style { color: .Some(pal.text), font: f_txt }), v.style(ui.Style { bg: .Some(pal.gutter), color: .Some(pal.accent), radius: 3.0, pad: ui.Insets.xy(6.0, 2.0), font: f_btn }))
+
+    v.key(ui.KeyIn.Char('n'), ui.Mods { ctrl: true }, EditorMsg.NewTab)
+    v.key(ui.KeyIn.Char('o'), ui.Mods { ctrl: true }, EditorMsg.RequestOpen)
+    v.key(ui.KeyIn.Char('s'), ui.Mods { ctrl: true }, EditorMsg.RequestSave)
+    v.key(ui.KeyIn.Char('s'), ui.Mods { ctrl: true, shift: true }, EditorMsg.RequestSaveAs)
+    v.key(ui.KeyIn.Char('w'), ui.Mods { ctrl: true }, EditorMsg.CloseTab { idx: s.app.active })
+    v.key(ui.KeyIn.Tab, ui.Mods { ctrl: true }, EditorMsg.CycleTab { delta: 1i64 })
+    v.key(ui.KeyIn.Char('z'), ui.Mods { ctrl: true }, EditorMsg.Undo)
+    v.key(ui.KeyIn.Char('y'), ui.Mods { ctrl: true }, EditorMsg.Redo)
+    v.key(ui.KeyIn.Char('a'), ui.Mods { ctrl: true }, EditorMsg.SelectAll)
+    v.key(ui.KeyIn.Char('c'), ui.Mods { ctrl: true }, EditorMsg.RequestCopy)
+    v.key(ui.KeyIn.Char('x'), ui.Mods { ctrl: true }, EditorMsg.RequestCut)
+    v.key(ui.KeyIn.Char('v'), ui.Mods { ctrl: true }, EditorMsg.RequestPaste)
+    v.key(ui.KeyIn.Char('f'), ui.Mods { ctrl: true }, EditorMsg.ToggleFind)
+    v.key(ui.KeyIn.Char('h'), ui.Mods { ctrl: true }, EditorMsg.ToggleReplace)
+    v.key(ui.KeyIn.Char('g'), ui.Mods { ctrl: true }, EditorMsg.ToggleGoto)
+    v.key(ui.KeyIn.Char('='), ui.Mods { ctrl: true }, EditorMsg.ZoomIn)
+    v.key(ui.KeyIn.Char('+'), ui.Mods { ctrl: true }, EditorMsg.ZoomIn)
+    v.key(ui.KeyIn.Char('-'), ui.Mods { ctrl: true }, EditorMsg.ZoomOut)
+    v.key(ui.KeyIn.Char('0'), ui.Mods { ctrl: true }, EditorMsg.ZoomReset)
+    v.key(ui.KeyIn.Char('d'), ui.Mods { ctrl: true }, EditorMsg.KeyPress { key: ui.KeyIn.Char('d'), mods: ui.Mods { ctrl: true } })
+    v.key(ui.KeyIn.Char('l'), ui.Mods { ctrl: true }, EditorMsg.KeyPress { key: ui.KeyIn.Char('l'), mods: ui.Mods { ctrl: true } })
+    v.key(ui.KeyIn.Char('/'), ui.Mods { ctrl: true }, EditorMsg.KeyPress { key: ui.KeyIn.Char('/'), mods: ui.Mods { ctrl: true } })
+    v.key(ui.KeyIn.Up, ui.Mods { opt: true }, EditorMsg.KeyPress { key: ui.KeyIn.Up, mods: ui.Mods { opt: true } })
+    v.key(ui.KeyIn.Down, ui.Mods { opt: true }, EditorMsg.KeyPress { key: ui.KeyIn.Down, mods: ui.Mods { opt: true } })
+    v.key(ui.KeyIn.F(3u8), ui.Mods {}, EditorMsg.FindNext)
+    v.key(ui.KeyIn.F(3u8), ui.Mods { shift: true }, EditorMsg.FindPrev)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, EditorMsg.CloseBars)
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets.all(0.0) }) { mut v =>
+        let cur_tab = s.app.tabs[s.app.active]
+        v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 4.0, pad: ui.Insets.xy(6.0, 3.0), style: st_bar }) { mut v =>
+            v.button_styled("tb_new", "New", st_btn, EditorMsg.NewTab)
+            v.button_styled("tb_open", "Open", st_btn, EditorMsg.RequestOpen)
+            v.button_styled("tb_save", "Save", st_btn, EditorMsg.RequestSave)
+            v.button_styled("tb_saveas", "Save As", st_btn, EditorMsg.RequestSaveAs)
+            v.button_styled("tb_undo", "Undo", st_btn, EditorMsg.Undo)
+            v.button_styled("tb_redo", "Redo", st_btn, EditorMsg.Redo)
+            v.button_styled("tb_find", "Find", st_btn, EditorMsg.ToggleFind)
+            v.button_styled("tb_rep", "Replace", st_btn, EditorMsg.ToggleReplace)
+            v.button_styled("tb_goto", "GoTo", st_btn, EditorMsg.ToggleGoto)
+            v.button_styled("tb_wrap", if s.app.word_wrap { "Wrap: ON" } else { "Wrap: OFF" }, st_btn, EditorMsg.ToggleWrap)
+            v.button_styled("tb_zout", "A-", st_btn, EditorMsg.ZoomOut)
+            v.button_styled("tb_zin", "A+", st_btn, EditorMsg.ZoomIn)
+            v.button_styled("tb_theme", if s.app.dark_theme { "☀ Light" } else { "🌙 Dark" }, st_btn, EditorMsg.ToggleTheme)
+            v.button_styled("tb_lang", lang_name(cur_tab.lang), st_btn, EditorMsg.CycleLang)
+        }
+        v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 4.0, pad: ui.Insets.xy(6.0, 2.0), style: st_bar }) { mut v =>
+            for i in 0..s.app.tabs.len() {
+                let t = s.app.tabs[i]
+                let is_act = i == s.app.active
+                v.button_styled(std.text.concat("t_", fmt_num(t.id)), tab_label(t), if is_act { st_tab_act } else { st_tab_inact }, EditorMsg.SwitchTab { idx: i })
+                v.button_styled(std.text.concat("c_", fmt_num(t.id)), "×", st_close, EditorMsg.CloseTab { idx: i })
+            }
+            v.button_styled("t_add", "+", st_btn, EditorMsg.NewTab)
+        }
+        if s.app.show_goto {
+            v.row("goto_bar", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 6.0, pad: ui.Insets.xy(8.0, 3.0), style: st_bar }) { mut v =>
+                v.field("goto_in", "Line:", s.app.goto_text, ui.FieldSpec {}, { move t => EditorMsg.SetGoto { text: t } })
+                v.button_styled("goto_go", "Go", st_btn, EditorMsg.ApplyGoto)
+                v.button_styled("goto_x", "×", st_close, EditorMsg.CloseBars)
+            }
+        } else if s.app.show_find || s.app.show_replace {
+            v.row("find_bar", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 6.0, pad: ui.Insets.xy(8.0, 3.0), style: st_bar }) { mut v =>
+                v.field("find_in", "Find:", s.app.find_query, ui.FieldSpec {}, { move t => EditorMsg.SetFind { text: t } })
+                v.button_styled("f_prev", "Prev", st_btn, EditorMsg.FindPrev)
+                v.button_styled("f_next", "Next", st_btn, EditorMsg.FindNext)
+                v.button_styled("f_case", if s.app.case_sensitive { "Aa [ON]" } else { "Aa [OFF]" }, st_btn, EditorMsg.ToggleCase)
+                let cnt_str = if s.app.matches.len() == 0u64 { "0/0" } else { std.text.concat(fmt_num(s.app.active_match + 1u64), std.text.concat("/", fmt_num(s.app.matches.len()))) }
+                v.text("f_cnt", cnt_str, st_txt)
+                if s.app.show_replace {
+                    v.field("rep_in", "Replace:", s.app.replace_text, ui.FieldSpec {}, { move t => EditorMsg.SetReplace { text: t } })
+                    v.button_styled("f_rep", "Replace", st_btn, EditorMsg.ReplaceOne)
+                    v.button_styled("f_all", "All", st_btn, EditorMsg.ReplaceAll)
+                }
+                v.button_styled("f_x", "×", st_close, EditorMsg.CloseBars)
+            }
+        }
+        let st_vp = v.style(ui.Style { bg: .Some(pal.bg), clip_children: true })
+        v.col("viewport", ui.Box { w: .Fill, h: .Fill, style: st_vp }) { mut v =>
+            let line_h = s.app.font_size * 1.48
+            let char_w = s.app.font_size * 0.60
+            let gutter_w = 54.0
+            let vp_h = if s.viewport_h > 100.0 { s.viewport_h - 100.0 } else { 100.0 }
+            let visible_rows = (vp_h / line_h).to_u64() + 2u64
+            let tab = s.app.tabs[s.app.active]
+            v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: gutter_w, h: vp_h }, fill: pal.gutter, radius: 0.0 })
+            v.paint_rect(ui.PaintRect { at: ui.Rect { x: gutter_w - 1.0, y: 0.0, w: 1.0, h: vp_h }, fill: pal.border, radius: 0.0 })
+            let spans = highlight_lines(tab.lang, tab.buf.lines, tab.scroll_line, visible_rows)
+            for r in 0..visible_rows {
+                let line_idx = tab.scroll_line + r
+                if line_idx >= tab.buf.lines.len() { break }
+                let y = r.to_f32() * line_h
+                let line_str = tab.buf.lines[line_idx]
+                if tab.buf.caret.line == line_idx {
+                    v.paint_rect(ui.PaintRect { at: ui.Rect { x: gutter_w, y, w: s.viewport_w - gutter_w, h: line_h }, fill: pal.cur_line, radius: 0.0 })
+                }
+                if selection_bounds(tab.buf) is .Some((s_pos, e_pos)) {
+                    if line_idx >= s_pos.line && line_idx <= e_pos.line {
+                        let sc = if line_idx == s_pos.line { visual_col(line_str, s_pos.col) } else { 0u64 }
+                        let ec = if line_idx == e_pos.line { visual_col(line_str, e_pos.col) } else { visual_col(line_str, line_str.len()) + 1u64 }
+                        if ec > sc {
+                            v.paint_rect(ui.PaintRect { at: ui.Rect { x: gutter_w + sc.to_f32() * char_w, y, w: (ec - sc).to_f32() * char_w, h: line_h }, fill: pal.sel, radius: 0.0 })
+                        }
+                    }
+                }
+                for m_idx in 0..s.app.matches.len() {
+                    let m = s.app.matches[m_idx]
+                    if m.line == line_idx {
+                        let m_sc = visual_col(line_str, m.start)
+                        let m_ec = visual_col(line_str, m.end)
+                        let m_c = if m_idx == s.app.active_match { pal.match_act } else { pal.match_c }
+                        v.paint_rect(ui.PaintRect { at: ui.Rect { x: gutter_w + m_sc.to_f32() * char_w, y, w: (m_ec - m_sc).to_f32() * char_w, h: line_h }, fill: m_c, radius: 0.0 })
+                    }
+                }
+                if tab.buf.caret.line == line_idx {
+                    let caret_vis = visual_col(line_str, tab.buf.caret.col)
+                    v.paint_rect(ui.PaintRect { at: ui.Rect { x: gutter_w + caret_vis.to_f32() * char_w, y, w: 2.0, h: line_h }, fill: pal.caret, radius: 0.0 })
+                }
+                v.paint_text(fmt_num(line_idx + 1u64), ui.PaintText { at: ui.Rect { x: 4.0, y, w: gutter_w - 12.0, h: line_h }, color: pal.gutter_num, font: f_num })
+                if r < spans.len() {
+                    for sp in spans[r] {
+                        if sp.start < line_str.len() {
+                            let send = if sp.end > line_str.len() { line_str.len() } else { sp.end }
+                            if send > sp.start {
+                                let piece = line_str[sp.start..send]
+                                let vis_start = visual_col(line_str, sp.start)
+                                let vis_w = visual_col(line_str, send) - vis_start
+                                v.paint_text(piece, ui.PaintText { at: ui.Rect { x: gutter_w + vis_start.to_f32() * char_w, y, w: vis_w.to_f32() * char_w + 10.0, h: line_h }, color: token_color(sp.kind, s.app.dark_theme), font: f_code })
+                            }
+                        }
+                    }
+                }
+            }
+            let total_l = tab.buf.lines.len()
+            if total_l > visible_rows && total_l > 0u64 {
+                let sb_w = 10.0
+                let sb_x = s.viewport_w - sb_w - 2.0
+                let th_h = std.num.max(20.0, (visible_rows.to_f32() / total_l.to_f32()) * vp_h)
+                let th_y = (tab.scroll_line.to_f32() / total_l.to_f32()) * vp_h
+                v.paint_rect(ui.PaintRect { at: ui.Rect { x: sb_x, y: 0.0, w: sb_w, h: vp_h }, fill: pal.bar, radius: 0.0 })
+                v.paint_rect(ui.PaintRect { at: ui.Rect { x: sb_x, y: th_y, w: sb_w, h: th_h }, fill: pal.gutter_num, radius: 4.0 })
+            }
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Text { text } => ui.Reply.Send(EditorMsg.TextInput { text }),
+                    .Key { key, repeat } => ui.Reply.Send(EditorMsg.KeyPress { key, mods: ev.mods }),
+                    .Down { button, clicks } => ui.Reply.Send(EditorMsg.PointerDown { x: ev.x, y: ev.y, shift: ev.mods.shift }),
+                    .Move => ui.Reply.Send(EditorMsg.PointerMove { x: ev.x, y: ev.y }),
+                    .Up { button } => ui.Reply.Send(EditorMsg.PointerUp),
+                    .Wheel { dy, precise } => ui.Reply.Send(EditorMsg.Wheel { dy }),
+                    _ => ui.Reply.Pass,
+                }
+            }
+        }
+        v.row("status", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, justify: .SpaceBetween, pad: ui.Insets.xy(10.0, 3.0), style: st_stat }) { mut v =>
+            let path_lbl = match cur_tab.path { .Some(p) => p.clone(), .None => "Unsaved" }
+            v.text("stat_left", std.text.concat(s.app.status_msg, std.text.concat("  |  ", path_lbl)), st_txt)
+            v.space()
+            let (p_ln, p_col) = (fmt_num(cur_tab.buf.caret.line + 1u64), fmt_num(cur_tab.buf.caret.col + 1u64))
+            let (p_lines, p_words) = (fmt_num(line_count(cur_tab.buf)), fmt_num(word_count(cur_tab.buf)))
+            let (p_chars, p_bytes) = (fmt_num(char_count(cur_tab.buf)), fmt_num(byte_count(cur_tab.buf)))
+            let stat_mid = "Ln ${p_ln}, Col ${p_col} | Lines: ${p_lines} | Words: ${p_words} | Chars: ${p_chars} | ${p_bytes} B | UTF-8 | "
+            v.text("stat_pos", stat_mid, st_txt)
+            v.button_styled("stat_eol", if cur_tab.buf.eol == .CrLf { "CRLF" } else { "LF" }, st_stat_btn, EditorMsg.ToggleEol)
+            v.button_styled("stat_lang", lang_name(cur_tab.lang), st_stat_btn, EditorMsg.CycleLang)
+            let p_zoom = fmt_num(((s.app.font_size / 14.0) * 100.0).to_u64())
+            v.text("stat_zoom", std.text.concat(" | ", std.text.concat(p_zoom, "%")), st_txt)
+        }
+    }
+}

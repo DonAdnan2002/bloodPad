@@ -1,26 +1,180 @@
 namespace bloodpad
 
-@derive(Copy, std.Eq)
-pub enum SmokeMsg { Quit }
-
-@derive(Copy)
-pub struct SmokeState { count: u64 = 0u64 }
-
-priv fn draw_smoke(_s: SmokeState, mut v: ui.View<SmokeMsg>) {
-    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
-        v.text("hello", "BloodPad++ smoke", ui.StyleId.none())
-        v.key(ui.KeyIn.Escape, ui.Mods {}, SmokeMsg.Quit)
-    }
-}
-
-priv fn on_smoke(mut _s: SmokeState, move msg: SmokeMsg, mut cmds: ui.Cmds<SmokeMsg>) {
-    match move msg {
-        SmokeMsg.Quit => cmds.quit()
-    }
+priv fn ps_run(script: str) -> str needs { std.sys.Host } {
+    let cmd = std.sys.command("powershell")
+    cmd.args.push("-NoProfile"); cmd.args.push("-STA"); cmd.args.push("-Command"); cmd.args.push(script.clone())
+    let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match res { .Some(out) => out.stdout.trim().clone(), .None => "" }
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost } {
-        ui.app.run("BloodPad++", 960.0, 640.0, SmokeState {}, draw_smoke, on_smoke)
+    provide { ui.WindowHost, std.sys.Host } {
+        let args = std.os.args()
+
+        // First pass: check for --bench flag
+        let j: u64 = 0
+        while j < args.len() {
+            if args[j] == "--bench" {
+                let report_opt: Option<str> = try run_file_benchmarks()
+                match report_opt {
+                    .Some(report) => {
+                        let bytes = std.bytes.of_str(report)
+                        return try {
+                            std.sys.Stdio.write_out(bytes.view_of())?
+                            0u8
+                        } catch {
+                            std.sys.IoError { .. } => 1u8,
+                        }
+                    },
+                    .None => {
+                        let err_msg = "Benchmark failed\n"
+                        let bytes = std.bytes.of_str(err_msg)
+                        let _wrote = try {
+                            std.sys.Stdio.write_out(bytes.view_of())?
+                            true
+                        } catch {
+                            std.sys.IoError { .. } => false,
+                        }
+                        return 1u8
+                    },
+                }
+            }
+            j += 1u64
+        }
+
+        let state = UiState { app: EditorApp.new_with_welcome(), pending: HostAction.None, dragging: false, viewport_w: 1180.0, viewport_h: 660.0, last_title: "" }
+
+        // Parse startup flags and collect file paths
+        let start_dark = true
+        let start_find = ""
+        let open_paths: Vec<str> = Vec.new()
+        let i: u64 = 0
+        while i < args.len() {
+            let arg = args[i]
+            if arg == "--theme" {
+                i += 1u64
+                if i < args.len() {
+                    if args[i] == "light" {
+                        start_dark = false
+                    } else {
+                        start_dark = true
+                    }
+                }
+            } else if arg == "--find" {
+                i += 1u64
+                if i < args.len() {
+                    start_find = args[i].clone()
+                }
+            } else {
+                open_paths.push(arg.clone())
+            }
+            i += 1u64
+        }
+
+        // Open collected file paths
+        for p in open_paths {
+            let trimmed = p.trim()
+            if !trimmed.is_empty() {
+                let res: Option<str> = try load_file_text(trimmed)
+                if res is .Some(content) {
+                    open_document(mut state.app, trimmed, content)
+                }
+            }
+        }
+
+        state.app.dark_theme = start_dark
+
+        if !start_find.is_empty() {
+            state.app.show_find = true
+            state.app.show_replace = true
+            state.app.find_query = start_find
+            refresh_matches(mut state.app)
+        }
+
+        state.last_title = window_title(state.app)
+        let sh = if state.app.dark_theme {
+            ui.Window.open(1200.0, 800.0, state.last_title, .Dark, ui.SurfaceMode.Standard {})
+        } else {
+            ui.Window.open(1200.0, 800.0, state.last_title, .Light, ui.SurfaceMode.Standard {})
+        }
+        defer sh.close()
+        let host = sh.host_handle()
+        let w = ui.Scene.open<EditorMsg>(16384u64, 1200.0, 800.0)
+        sh.run_with(mut w, mut state, 16u64, { s, mut v => draw_editor_ui(s, mut v) }, { mut s, move msg, move cmds =>
+            let next_cmds = update_editor_ui(mut s, move msg, move cmds)
+            let act_pending = s.pending
+            s.pending = HostAction.None
+            match act_pending {
+                .OpenDialog => {
+                    let out = ps_run(r"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write(($d.FileNames -join [char]10)) }")
+                    let lines = std.text.split(out, "\n")
+                    for raw in lines {
+                        let p = raw.trim()
+                        if !p.is_empty() {
+                            let res: Option<str> = try load_file_text(p)
+                            if res is .Some(content) {
+                                open_document(mut s.app, p, content)
+                            }
+                        }
+                    }
+                },
+                .Save | .SaveAs => {
+                    if s.app.tabs.len() > 0u64 {
+                        let act = s.app.active
+                        let is_save = act_pending == HostAction.Save
+                        let direct_path: Option<str> = if is_save { s.app.tabs[act].path.clone() } else { Option.None }
+                        let target_path = match direct_path {
+                            .Some(p) => p,
+                            .None => ps_run(r"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.FileName) }"),
+                        }
+                        if !target_path.is_empty() {
+                            let txt = to_text(s.app.tabs[act].buf)
+                            let saved: Option<()> = try save_file_text(target_path, txt)
+                            if saved is .Some(_) {
+                                s.app.tabs[act].path = .Some(target_path.clone())
+                                s.app.tabs[act].title = basename(target_path)
+                                s.app.tabs[act].lang = detect_lang(target_path)
+                                mark_saved(mut s.app.tabs[act].buf)
+                                s.app.status_msg = std.text.concat("Saved ", basename(target_path))
+                            }
+                        }
+                    }
+                },
+                .CopyClip => {
+                    if s.app.tabs.len() > 0u64 {
+                        let txt = selected_text(s.app.tabs[s.app.active].buf)
+                        if !txt.is_empty() { ui.engine.host_clipboard_write(host, txt) }
+                    }
+                },
+                .CutClip => {
+                    if s.app.tabs.len() > 0u64 {
+                        let act = s.app.active
+                        if has_selection(s.app.tabs[act].buf) {
+                            let txt = selected_text(s.app.tabs[act].buf)
+                            ui.engine.host_clipboard_write(host, txt)
+                            backspace(mut s.app.tabs[act].buf)
+                        }
+                    }
+                },
+                .PasteClip => {
+                    if s.app.tabs.len() > 0u64 {
+                        let clip = ui.engine.host_clipboard_read(host)
+                        if clip is .Some(txt) && !txt.is_empty() {
+                            insert_text(mut s.app.tabs[s.app.active].buf, txt)
+                        }
+                    }
+                },
+                .Quit => next_cmds.quit(),
+                .None => (),
+            }
+            let cur_title = window_title(s.app)
+            if cur_title != s.last_title {
+                s.last_title = cur_title.clone()
+                let tb = std.bytes.of_str(cur_title)
+                ui.WindowHost.set_title(host, tb.view_of())
+            }
+            move next_cmds
+        })
+        0u8
     }
 }

@@ -1,0 +1,332 @@
+namespace bloodpad
+@derive(Copy, std.Eq, std.Show)
+pub enum LineEnding { Lf, CrLf }
+@derive(Copy, std.Eq, std.Show)
+pub struct Pos { pub line: u64, pub col: u64 }
+@derive(Copy, std.Eq, std.Show)
+pub struct SearchMatch { pub line: u64, pub start: u64, pub end: u64 }
+pub struct UndoSnap { pub lines: Vec<str>, pub caret: Pos, pub anchor: Option<Pos>, pub rev: u64 = 0 }
+pub struct TextBuffer { pub lines: Vec<str>, pub caret: Pos, pub anchor: Option<Pos>, pub eol: LineEnding, pub rev: u64, pub saved_rev: u64, priv undo_stack: Vec<UndoSnap>, priv redo_stack: Vec<UndoSnap> }
+priv fn concat3(a: str, m: str, c: str) -> str { std.text.concat(std.text.concat(a, m), c) }
+priv fn vec_insert_str(v: Vec<str>, idx: u64, value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() {
+        if i == idx { out.push(value.clone()) }
+        out.push(v[i].clone()) }
+    if idx >= v.len() { out.push(value.clone()) }
+    out }
+priv fn vec_remove_str(v: Vec<str>, idx: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() { if i != idx { out.push(v[i].clone()) } }
+    out }
+priv fn pos_lt(a: Pos, b: Pos) -> bool { a.line < b.line || (a.line == b.line && a.col < b.col) }
+priv fn make_snap(b: TextBuffer) -> UndoSnap {
+    let lines: Vec<str> = []
+    for s in b.lines { lines.push(s.clone()) }
+    UndoSnap { lines, caret: b.caret, anchor: b.anchor, rev: b.rev } }
+priv fn begin_edit(mut b: TextBuffer) {
+    let snap = make_snap(b)
+    b.undo_stack.push(snap)
+    if b.undo_stack.len() > 100u64 { let _ = std.Vec.try_remove(mut b.undo_stack, 0u64) }
+    b.redo_stack.clear()
+    b.rev = std.num.max(b.rev, b.saved_rev) + 1u64 }
+priv fn prep_move(mut b: TextBuffer, extend: bool) {
+    if !extend { b.anchor = .None } else if b.anchor is .None { b.anchor = .Some(b.caret) } }
+priv fn leading_ws(line: str) -> u64 {
+    let ind: u64 = 0
+    while ind < line.len() && (line.byte(ind) == 32u8 || line.byte(ind) == 9u8) { ind += 1u64 }
+    ind }
+pub fn TextBuffer.empty() -> TextBuffer {
+    let lines: Vec<str> = []
+    lines.push("")
+    TextBuffer { lines, caret: Pos { line: 0u64, col: 0u64 }, anchor: .None, eol: LineEnding.Lf, rev: 0u64, saved_rev: 0u64, undo_stack: [], redo_stack: [] } }
+pub fn TextBuffer.from_text(raw: str) -> TextBuffer {
+    let b = TextBuffer.empty()
+    b.lines.clear()
+    let (i, start, has_crlf) = (0u64, 0u64, false)
+    while i < raw.len() {
+        if raw.byte(i) == 10u8 {
+            let cut = i > start && raw.byte(i - 1u64) == 13u8
+            has_crlf = has_crlf || cut
+            b.lines.push(raw[start..(if cut { i - 1u64 } else { i })].clone())
+            start = i + 1u64 }
+        i += 1u64 }
+    b.lines.push(raw[start..raw.len()].clone())
+    if has_crlf { b.eol = LineEnding.CrLf }
+    b }
+pub fn to_text(b: TextBuffer) -> str {
+    let sep: str = match b.eol { LineEnding.CrLf => "\r\n", LineEnding.Lf => "\n" }
+    std.text.join(b.lines, sep) }
+pub fn is_dirty(b: TextBuffer) -> bool { b.rev != b.saved_rev }
+pub fn mark_saved(mut b: TextBuffer) { b.saved_rev = b.rev }
+pub fn line_count(b: TextBuffer) -> u64 { b.lines.len() }
+pub fn byte_count(b: TextBuffer) -> u64 {
+    let sep: u64 = match b.eol { LineEnding.CrLf => 2u64, LineEnding.Lf => 1u64 }
+    let total: u64 = if b.lines.len() > 0u64 { (b.lines.len() - 1u64) * sep } else { 0u64 }
+    for s in b.lines { total += s.len() }
+    total }
+pub fn char_count(b: TextBuffer) -> u64 {
+    b.lines.fold(0u64, { acc, s => acc + std.text.char_count(s) }) }
+pub fn word_count(b: TextBuffer) -> u64 {
+    b.lines.fold(0u64, { acc, s => acc + std.text.split_whitespace(s).len() }) }
+pub fn clamp_pos(b: TextBuffer, p: Pos) -> Pos {
+    let last = if b.lines.len() == 0u64 { 0u64 } else { b.lines.len() - 1u64 }
+    let line = if p.line > last { last } else { p.line }
+    let s = b.lines[line]
+    Pos { line, col: s.floor_char_boundary(if p.col > s.len() { s.len() } else { p.col }) } }
+pub fn prev_char_col(line: str, col: u64) -> u64 {
+    let c = line.floor_char_boundary(if col > line.len() { line.len() } else { col })
+    if c == 0u64 { 0u64 } else { std.text.char_start_before(line, c) } }
+pub fn next_char_col(line: str, col: u64) -> u64 {
+    let c = line.floor_char_boundary(if col > line.len() { line.len() } else { col })
+    if c >= line.len() { line.len() } else { c + std.text.decode_char(line, c).len } }
+pub fn visual_col(line: str, byte_col: u64) -> u64 {
+    let limit = line.floor_char_boundary(if byte_col > line.len() { line.len() } else { byte_col })
+    let (i, vis) = (0u64, 0u64)
+    while i < limit {
+        let d = std.text.decode_char(line, i)
+        vis += if d.c == 9u32 { 4u64 } else { 1u64 }
+        i += d.len }
+    vis }
+pub fn byte_col_from_visual(line: str, target_vis: u64) -> u64 {
+    let (i, vis) = (0u64, 0u64)
+    while i < line.len() {
+        let d = std.text.decode_char(line, i)
+        let w: u64 = if d.c == 9u32 { 4u64 } else { 1u64 }
+        if vis + w > target_vis { return i }
+        vis += w
+        i += d.len }
+    line.len() }
+pub fn selection_bounds(b: TextBuffer) -> Option<(Pos, Pos)> {
+    if b.anchor is .Some(a) && a != b.caret {
+        return if pos_lt(a, b.caret) { .Some((a, b.caret)) } else { .Some((b.caret, a)) } }
+    .None }
+pub fn has_selection(b: TextBuffer) -> bool { selection_bounds(b).is_some() }
+pub fn selected_text(b: TextBuffer) -> str {
+    let .Some((s, e)) = selection_bounds(b) else { return "" }
+    if s.line == e.line { return b.lines[s.line][s.col..e.col].clone() }
+    let parts: Vec<str> = []
+    parts.push(b.lines[s.line][s.col..b.lines[s.line].len()].clone())
+    for l in (s.line + 1u64)..e.line { parts.push(b.lines[l].clone()) }
+    parts.push(b.lines[e.line][0u64..e.col].clone())
+    std.text.join(parts, "\n") }
+pub fn select_all(mut b: TextBuffer) {
+    b.anchor = .Some(Pos { line: 0u64, col: 0u64 })
+    let last = b.lines.len() - 1u64
+    b.caret = Pos { line: last, col: b.lines[last].len() } }
+pub fn clear_selection(mut b: TextBuffer) { b.anchor = .None }
+priv fn delete_selection_inner(mut b: TextBuffer) {
+    let .Some((s, e)) = selection_bounds(b) else { return }
+    if s.line == e.line {
+        let line = b.lines[s.line]
+        b.lines[s.line] = concat3(line[0u64..s.col], "", line[e.col..line.len()])
+    } else {
+        let merged = concat3(b.lines[s.line][0u64..s.col], "", b.lines[e.line][e.col..b.lines[e.line].len()])
+        let out: Vec<str> = []
+        for i in 0..s.line { out.push(b.lines[i].clone()) }
+        out.push(merged)
+        for j in (e.line + 1u64)..b.lines.len() { out.push(b.lines[j].clone()) }
+        b.lines = out }
+    b.caret = s
+    b.anchor = .None }
+priv fn insert_text_raw(mut b: TextBuffer, text: str) {
+    if has_selection(b) { delete_selection_inner(mut b) }
+    if text.is_empty() { return }
+    let pieces = TextBuffer.from_text(text).lines
+    let (l, col, count) = (b.caret.line, b.caret.col, pieces.len())
+    let before = b.lines[l][0u64..col].clone()
+    let after = b.lines[l][col..b.lines[l].len()].clone()
+    if count == 1u64 {
+        b.lines[l] = concat3(before, pieces[0], after)
+        b.caret = Pos { line: l, col: col + pieces[0].len() }
+    } else {
+        let out: Vec<str> = []
+        for i in 0..l { out.push(b.lines[i].clone()) }
+        out.push(std.text.concat(before, pieces[0]))
+        for k in 1u64..(count - 1u64) { out.push(pieces[k].clone()) }
+        out.push(std.text.concat(pieces[count - 1u64], after))
+        for j in (l + 1u64)..b.lines.len() { out.push(b.lines[j].clone()) }
+        b.lines = out
+        b.caret = Pos { line: l + count - 1u64, col: pieces[count - 1u64].len() } }
+    b.anchor = .None }
+pub fn insert_text(mut b: TextBuffer, text: str) {
+    if text.is_empty() && !has_selection(b) { return }
+    begin_edit(mut b)
+    insert_text_raw(mut b, text) }
+pub fn insert_newline_auto_indent(mut b: TextBuffer) {
+    begin_edit(mut b)
+    if has_selection(b) { delete_selection_inner(mut b) }
+    let (l, col) = (b.caret.line, b.caret.col)
+    let line = b.lines[l]
+    let ind = leading_ws(line)
+    let (first, second) = (line[0u64..col].clone(), concat3(line[0u64..ind], "", line[col..line.len()]))
+    b.lines[l] = first
+    b.lines = vec_insert_str(b.lines, l + 1u64, second)
+    b.caret = Pos { line: l + 1u64, col: ind }
+    b.anchor = .None }
+pub fn backspace(mut b: TextBuffer) {
+    if has_selection(b) {
+        begin_edit(mut b)
+        delete_selection_inner(mut b)
+        return }
+    let (l, col) = (b.caret.line, b.caret.col)
+    if col == 0u64 && l == 0u64 { return }
+    begin_edit(mut b)
+    if col > 0u64 {
+        let line = b.lines[l]
+        let prev = prev_char_col(line, col)
+        b.lines[l] = concat3(line[0u64..prev], "", line[col..line.len()])
+        b.caret = Pos { line: l, col: prev }
+    } else {
+        let prev_len = b.lines[l - 1u64].len()
+        b.lines[l - 1u64] = std.text.concat(b.lines[l - 1u64], b.lines[l])
+        b.lines = vec_remove_str(b.lines, l)
+        b.caret = Pos { line: l - 1u64, col: prev_len } }
+    b.anchor = .None }
+pub fn delete_forward(mut b: TextBuffer) {
+    if has_selection(b) {
+        begin_edit(mut b)
+        delete_selection_inner(mut b)
+        return }
+    let (l, col) = (b.caret.line, b.caret.col)
+    let line_len = b.lines[l].len()
+    if col == line_len && l + 1u64 >= b.lines.len() { return }
+    begin_edit(mut b)
+    if col < line_len {
+        let line = b.lines[l]
+        let nxt = next_char_col(line, col)
+        b.lines[l] = concat3(line[0u64..col], "", line[nxt..line.len()])
+    } else {
+        b.lines[l] = std.text.concat(b.lines[l], b.lines[l + 1u64])
+        b.lines = vec_remove_str(b.lines, l + 1u64) }
+    b.anchor = .None }
+pub fn insert_tab(mut b: TextBuffer) { insert_text(mut b, "    ") }
+pub fn duplicate_line(mut b: TextBuffer) {
+    let (l, col) = (b.caret.line, b.caret.col)
+    begin_edit(mut b)
+    let dup = b.lines[l].clone()
+    b.lines = vec_insert_str(b.lines, l + 1u64, dup)
+    b.caret = Pos { line: l + 1u64, col }
+    b.anchor = .None }
+pub fn delete_line(mut b: TextBuffer) {
+    let l = b.caret.line
+    if b.lines.len() == 1u64 && b.lines[0u64].is_empty() { return }
+    begin_edit(mut b)
+    if b.lines.len() == 1u64 {
+        b.lines[0u64] = ""
+        b.caret = Pos { line: 0u64, col: 0u64 }
+    } else {
+        b.lines = vec_remove_str(b.lines, l)
+        let last = b.lines.len() - 1u64
+        b.caret = clamp_pos(b, Pos { line: if l > last { last } else { l }, col: b.caret.col }) }
+    b.anchor = .None }
+pub fn move_line_up(mut b: TextBuffer) {
+    let l = b.caret.line
+    if l == 0u64 { return }
+    begin_edit(mut b)
+    std.Vec.swap(mut b.lines, l, l - 1u64)
+    b.caret = Pos { line: l - 1u64, col: b.caret.col }
+    b.anchor = .None }
+pub fn move_line_down(mut b: TextBuffer) {
+    let l = b.caret.line
+    if l + 1u64 >= b.lines.len() { return }
+    begin_edit(mut b)
+    std.Vec.swap(mut b.lines, l, l + 1u64)
+    b.caret = Pos { line: l + 1u64, col: b.caret.col }
+    b.anchor = .None }
+pub fn toggle_line_comment(mut b: TextBuffer, prefix: str) {
+    if prefix.is_empty() { return }
+    let (first, last) = match selection_bounds(b) {
+        .Some((s, e)) => (s.line, if e.col == 0u64 && e.line > s.line { e.line - 1u64 } else { e.line }),
+        .None => (b.caret.line, b.caret.line) }
+    let all_have = true
+    for i in first..=last { if !b.lines[i].starts_with(prefix) { all_have = false } }
+    begin_edit(mut b)
+    for i in first..=last {
+        let line = b.lines[i]
+        if all_have { b.lines[i] = line[prefix.len()..line.len()].clone() } else { b.lines[i] = std.text.concat(prefix, line) } }
+    b.caret = clamp_pos(b, b.caret)
+    if b.anchor is .Some(a) { b.anchor = .Some(clamp_pos(b, a)) } }
+pub fn set_caret(mut b: TextBuffer, line: u64, col: u64, extend: bool) {
+    prep_move(mut b, extend)
+    b.caret = clamp_pos(b, Pos { line, col }) }
+pub fn move_left(mut b: TextBuffer, extend: bool) {
+    prep_move(mut b, extend)
+    let (l, col) = (b.caret.line, b.caret.col)
+    b.caret = if col > 0u64 { Pos { line: l, col: prev_char_col(b.lines[l], col) } } else if l > 0u64 { Pos { line: l - 1u64, col: b.lines[l - 1u64].len() } } else { b.caret } }
+pub fn move_right(mut b: TextBuffer, extend: bool) {
+    prep_move(mut b, extend)
+    let (l, col) = (b.caret.line, b.caret.col)
+    b.caret = if col < b.lines[l].len() { Pos { line: l, col: next_char_col(b.lines[l], col) } } else if l + 1u64 < b.lines.len() { Pos { line: l + 1u64, col: 0u64 } } else { b.caret } }
+priv fn visual_pos(b: TextBuffer, nl: u64) -> Pos {
+    let vis = visual_col(b.lines[b.caret.line], b.caret.col)
+    Pos { line: nl, col: byte_col_from_visual(b.lines[nl], vis) } }
+pub fn move_up(mut b: TextBuffer, extend: bool) {
+    prep_move(mut b, extend)
+    if b.caret.line > 0u64 { b.caret = visual_pos(b, b.caret.line - 1u64) } }
+pub fn move_down(mut b: TextBuffer, extend: bool) {
+    prep_move(mut b, extend)
+    if b.caret.line + 1u64 < b.lines.len() { b.caret = visual_pos(b, b.caret.line + 1u64) } }
+pub fn move_home(mut b: TextBuffer, extend: bool) {
+    let l = b.caret.line
+    let target = if b.caret.col == leading_ws(b.lines[l]) { 0u64 } else { leading_ws(b.lines[l]) }
+    prep_move(mut b, extend)
+    b.caret = Pos { line: l, col: target } }
+pub fn move_end(mut b: TextBuffer, extend: bool) {
+    prep_move(mut b, extend)
+    b.caret = Pos { line: b.caret.line, col: b.lines[b.caret.line].len() } }
+pub fn page_up(mut b: TextBuffer, rows: u64, extend: bool) {
+    prep_move(mut b, extend)
+    b.caret = visual_pos(b, if rows > b.caret.line { 0u64 } else { b.caret.line - rows }) }
+pub fn page_down(mut b: TextBuffer, rows: u64, extend: bool) {
+    prep_move(mut b, extend)
+    let nl = if rows >= b.lines.len() - b.caret.line { b.lines.len() - 1u64 } else { b.caret.line + rows }
+    b.caret = visual_pos(b, nl) }
+pub fn goto_line(mut b: TextBuffer, one_based_line: u64) {
+    let idx = if one_based_line == 0u64 { 0u64 } else { one_based_line - 1u64 }
+    b.caret = Pos { line: if idx >= b.lines.len() { b.lines.len() - 1u64 } else { idx }, col: 0u64 }
+    b.anchor = .None }
+pub fn undo(mut b: TextBuffer) -> bool {
+    let .Some(snap) = std.Vec.try_pop(mut b.undo_stack) else { return false }
+    b.redo_stack.push(make_snap(b))
+    b = TextBuffer { lines: snap.lines, caret: snap.caret, anchor: snap.anchor, rev: snap.rev, ..b }
+    true }
+pub fn redo(mut b: TextBuffer) -> bool {
+    let .Some(snap) = std.Vec.try_pop(mut b.redo_stack) else { return false }
+    b.undo_stack.push(make_snap(b))
+    b = TextBuffer { lines: snap.lines, caret: snap.caret, anchor: snap.anchor, rev: snap.rev, ..b }
+    true }
+pub fn find_all(b: TextBuffer, query: str, case_sensitive: bool) -> Vec<SearchMatch> {
+    let hits: Vec<SearchMatch> = []
+    if query.is_empty() { return hits }
+    let needle: str = if case_sensitive { query.clone() } else { std.text.ascii_lower_str(query) }
+    let l: u64 = 0
+    for line in b.lines {
+        let hay: str = if case_sensitive { line.clone() } else { std.text.ascii_lower_str(line) }
+        let at: u64 = 0
+        while at <= line.len() {
+            let .Some(pos) = std.text.find_sub_in(hay, at, line.len(), needle) else { break }
+            hits.push(SearchMatch { line: l, start: pos, end: pos + needle.len() })
+            at = pos + needle.len() }
+        l += 1u64 }
+    hits }
+pub fn replace_range(mut b: TextBuffer, m: SearchMatch, replacement: str) {
+    if m.line >= b.lines.len() { return }
+    let line = b.lines[m.line]
+    let (s, e) = (line.floor_char_boundary(if m.start > line.len() { line.len() } else { m.start }), line.floor_char_boundary(if m.end > line.len() { line.len() } else { m.end }))
+    if e < s || (s == e && replacement.is_empty()) { return }
+    begin_edit(mut b)
+    b.caret = Pos { line: m.line, col: s }
+    b.anchor = .Some(Pos { line: m.line, col: e })
+    insert_text_raw(mut b, replacement) }
+pub fn replace_all(mut b: TextBuffer, query: str, replacement: str, case_sensitive: bool) -> u64 {
+    let hits = find_all(b, query, case_sensitive)
+    let total = hits.len()
+    if total == 0u64 { return 0u64 }
+    std.Vec.reverse(mut hits)
+    begin_edit(mut b)
+    for m in hits {
+        b.caret = Pos { line: m.line, col: b.lines[m.line].floor_char_boundary(m.start) }
+        b.anchor = .Some(Pos { line: m.line, col: b.lines[m.line].floor_char_boundary(m.end) })
+        insert_text_raw(mut b, replacement) }
+    total }

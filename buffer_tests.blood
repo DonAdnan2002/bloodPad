@@ -1,0 +1,165 @@
+namespace bloodpad
+test "arabic insert left right backspace keep boundaries" {
+    let b = TextBuffer.empty()
+    insert_text(mut b, "مرحبا")
+    assert char_count(b) == 5u64 && b.caret.col == 10u64
+    move_left(mut b, false)
+    assert b.caret.col == 8u64
+    move_right(mut b, false)
+    assert b.caret.col == 10u64
+    move_left(mut b, false)
+    move_left(mut b, false)
+    assert b.caret.col == 6u64
+    backspace(mut b)
+    assert to_text(b) == "مربا" && char_count(b) == 4u64 && b.caret.col == 4u64 }
+test "multiline paste and selection replace" {
+    let b = TextBuffer.from_text("hello world")
+    select_all(mut b)
+    insert_text(mut b, "one\ntwo\nthree")
+    assert to_text(b) == "one\ntwo\nthree" && line_count(b) == 3u64
+    set_caret(mut b, 0u64, 0u64, false)
+    set_caret(mut b, 1u64, 3u64, true)
+    assert selected_text(b) == "one\ntwo"
+    insert_text(mut b, "X")
+    assert to_text(b) == "X\nthree" }
+test "auto indent" {
+    let b = TextBuffer.from_text("    foo")
+    set_caret(mut b, 0u64, 7u64, false)
+    insert_newline_auto_indent(mut b)
+    assert to_text(b) == "    foo\n    " && b.caret.line == 1u64 && b.caret.col == 4u64
+    insert_text(mut b, "bar")
+    assert to_text(b) == "    foo\n    bar" }
+test "duplicate and delete line keep one line" {
+    let b = TextBuffer.from_text("a\nb\nc")
+    set_caret(mut b, 1u64, 1u64, false)
+    duplicate_line(mut b)
+    assert to_text(b) == "a\nb\nb\nc" && b.caret.line == 2u64 && b.caret.col == 1u64
+    delete_line(mut b)
+    assert to_text(b) == "a\nb\nc"
+    delete_line(mut b)
+    assert to_text(b) == "a\nb"
+    let c = TextBuffer.from_text("only")
+    delete_line(mut c)
+    assert line_count(c) == 1u64 && to_text(c) == ""
+    delete_line(mut c)
+    assert line_count(c) == 1u64 }
+test "move line up and down" {
+    let b = TextBuffer.from_text("a\nb\nc")
+    set_caret(mut b, 1u64, 1u64, false)
+    move_line_up(mut b)
+    assert to_text(b) == "b\na\nc"
+    move_line_down(mut b)
+    assert to_text(b) == "a\nb\nc"
+    move_line_down(mut b)
+    assert to_text(b) == "a\nc\nb" && b.caret.line == 2u64
+    move_line_down(mut b)
+    assert to_text(b) == "a\nc\nb" }
+test "toggle line comment on selection" {
+    let b = TextBuffer.from_text("one\ntwo")
+    select_all(mut b)
+    toggle_line_comment(mut b, "//")
+    assert to_text(b) == "//one\n//two"
+    toggle_line_comment(mut b, "//")
+    assert to_text(b) == "one\ntwo"
+    toggle_line_comment(mut b, "")
+    assert to_text(b) == "one\ntwo" }
+test "smart home toggles first non whitespace and zero" {
+    let b = TextBuffer.from_text("   hello")
+    set_caret(mut b, 0u64, 8u64, false)
+    move_home(mut b, false)
+    assert b.caret.col == 3u64
+    move_home(mut b, false)
+    assert b.caret.col == 0u64
+    move_home(mut b, false)
+    assert b.caret.col == 3u64 }
+test "undo redo restore dirty state and branch" {
+    let b = TextBuffer.from_text("abc")
+    assert !is_dirty(b)
+    insert_text(mut b, "x")
+    assert is_dirty(b) && b.rev == 1u64
+    assert undo(mut b) && to_text(b) == "abc" && !is_dirty(b)
+    assert undo(mut b) == false
+    assert redo(mut b) && to_text(b) == "xabc" && is_dirty(b)
+    mark_saved(mut b)
+    assert !is_dirty(b)
+    assert undo(mut b) && is_dirty(b)
+    assert redo(mut b) && !is_dirty(b)
+    assert undo(mut b)
+    insert_text(mut b, "y")
+    assert to_text(b) == "yabc" && is_dirty(b)
+    assert redo(mut b) == false }
+test "crlf round trip and line counts" {
+    let b = TextBuffer.from_text("a\r\nb\r\n")
+    assert b.eol == LineEnding.CrLf && to_text(b) == "a\r\nb\r\n"
+    assert line_count(b) == 3u64 && byte_count(b) == 6u64
+    let lf = TextBuffer.from_text("a\nb")
+    assert lf.eol == LineEnding.Lf && to_text(lf) == "a\nb" && byte_count(lf) == 3u64 && char_count(lf) == 2u64
+    let w = TextBuffer.from_text("one two\nthree")
+    assert word_count(w) == 3u64 }
+test "find all replace all and replace range" {
+    let b = TextBuffer.from_text("Foo foo FOOD\nfoo")
+    let hits = find_all(b, "foo", true)
+    assert hits.len() == 2u64 && hits[0].start == 4u64 && hits[0].end == 7u64
+    assert hits[1].line == 1u64 && hits[1].start == 0u64
+    let ci = find_all(b, "foo", false)
+    assert ci.len() == 4u64 && ci[0].start == 0u64 && ci[2].line == 0u64 && ci[2].start == 8u64
+    assert find_all(b, "", true).len() == 0u64
+    assert replace_all(mut b, "foo", "bar", false) == 4u64 && to_text(b) == "bar bar barD\nbar"
+    let c = TextBuffer.from_text("Foo foo")
+    assert replace_all(mut c, "foo", "x", true) == 1u64 && to_text(c) == "Foo x"
+    let d = TextBuffer.from_text("hello world")
+    replace_range(mut d, SearchMatch { line: 0u64, start: 6u64, end: 11u64 }, "blood")
+    assert to_text(d) == "hello blood" }
+test "goto line and page clamp" {
+    let b = TextBuffer.from_text("0\n1\n2\n3\n4")
+    goto_line(mut b, 2u64)
+    assert b.caret.line == 1u64 && b.caret.col == 0u64
+    goto_line(mut b, 99u64)
+    assert b.caret.line == 4u64
+    goto_line(mut b, 0u64)
+    assert b.caret.line == 0u64
+    set_caret(mut b, 3u64, 0u64, false)
+    page_up(mut b, 2u64, false)
+    assert b.caret.line == 1u64
+    page_down(mut b, 10u64, false)
+    assert b.caret.line == 4u64 }
+test "backspace and delete forward merge lines" {
+    let b = TextBuffer.from_text("ab\ncd")
+    set_caret(mut b, 0u64, 2u64, false)
+    backspace(mut b)
+    assert to_text(b) == "a\ncd"
+    set_caret(mut b, 0u64, 1u64, false)
+    delete_forward(mut b)
+    assert to_text(b) == "acd"
+    let c = TextBuffer.from_text("abc")
+    set_caret(mut c, 0u64, 1u64, false)
+    delete_forward(mut c)
+    assert to_text(c) == "ac"
+    backspace(mut c)
+    assert to_text(c) == "c" }
+test "selected text counts and clear selection" {
+    let b = TextBuffer.from_text("one two\nthree")
+    assert byte_count(b) == 13u64 && char_count(b) == 12u64 && word_count(b) == 3u64
+    set_caret(mut b, 0u64, 4u64, false)
+    set_caret(mut b, 1u64, 5u64, true)
+    assert selected_text(b) == "two\nthree"
+    let bd = selection_bounds(b) ?? (Pos { line: 0u64, col: 0u64 }, Pos { line: 0u64, col: 0u64 })
+    assert bd.0.line == 0u64 && bd.0.col == 4u64 && bd.1.line == 1u64 && bd.1.col == 5u64
+    clear_selection(mut b)
+    assert !has_selection(b) && (selection_bounds(b) is .None) }
+test "visual columns account for tabs and unicode" {
+    assert visual_col("\tあ", 0u64) == 0u64 && visual_col("\tあ", 1u64) == 4u64 && visual_col("\tあ", 4u64) == 5u64
+    assert byte_col_from_visual("a\tb", 2u64) == 1u64 && byte_col_from_visual("a\tb", 5u64) == 2u64 && byte_col_from_visual("a\tb", 100u64) == 3u64 }
+test "extend selection navigation and collapse" {
+    let b = TextBuffer.from_text("hello")
+    set_caret(mut b, 0u64, 5u64, false)
+    move_left(mut b, true)
+    assert has_selection(b) && selected_text(b) == "o"
+    let bd = selection_bounds(b) ?? (Pos { line: 0u64, col: 0u64 }, Pos { line: 0u64, col: 0u64 })
+    assert bd.0.col == 4u64 && bd.1.col == 5u64
+    move_left(mut b, false)
+    assert !has_selection(b) && b.caret.col == 3u64
+    move_right(mut b, false)
+    assert b.caret.col == 4u64
+    move_end(mut b, false)
+    assert b.caret.col == 5u64 }

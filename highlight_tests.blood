@@ -1,0 +1,94 @@
+namespace bloodpad
+
+test "detect_lang extensions" {
+    assert detect_lang("src/main.blood") == .Blood
+    assert detect_lang("src/MAIN.RS") == .Rust
+    assert detect_lang("app.py") == .Python
+    assert detect_lang("ui/App.TSX") == .WebScript
+    assert detect_lang("data.json") == .Json
+    assert detect_lang("main.cpp") == .C
+    assert detect_lang("db.sql") == .Sql
+    assert detect_lang("run.ps1") == .Shell
+    assert detect_lang("Cargo.toml") == .Config
+    assert detect_lang("fix.diff") == .Diff
+    assert detect_lang("notes.txt") == .Plain
+}
+
+test "next_lang cycles through all languages" {
+    let l: EditorLang = .Plain
+    let i: u64 = 0
+    while i < 11 {
+        l = next_lang(l)
+        i += 1
+    }
+    assert l == .Plain
+    assert lang_name(.WebScript) == "JS/TS"
+    assert lang_lexer_name(.Config) == "toml"
+}
+
+test "lang_comment_prefix values" {
+    assert lang_comment_prefix(.Plain) == ""
+    assert lang_comment_prefix(.Json) == ""
+    assert lang_comment_prefix(.Diff) == ""
+    assert lang_comment_prefix(.Blood) == "// "
+    assert lang_comment_prefix(.Rust) == "// "
+    assert lang_comment_prefix(.WebScript) == "// "
+    assert lang_comment_prefix(.C) == "// "
+    assert lang_comment_prefix(.Python) == "# "
+    assert lang_comment_prefix(.Shell) == "# "
+    assert lang_comment_prefix(.Config) == "# "
+    assert lang_comment_prefix(.Sql) == "-- "
+}
+
+test "highlight_lines detects blood tokens" {
+    let lines: Vec<str> = Vec.new<str>()
+    lines.push("pub fn demo() -> u64 {")
+    lines.push("    // a note")
+    lines.push("    let s = \"hi\"")
+    lines.push("    return 42u64")
+    lines.push("}")
+    let rows = highlight_lines(.Blood, lines, 0, 10)
+    assert rows.len() == 5
+    let kinds: Vec<TokenKind> = Vec.new<TokenKind>()
+    for row in rows {
+        for sp in row {
+            kinds.push(sp.kind)
+        }
+    }
+    assert kinds.contains(.Keyword)
+    assert kinds.contains(.StringLit)
+    assert kinds.contains(.Comment)
+    assert kinds.contains(.NumberLit)
+}
+
+test "highlight_lines slicing keeps block comment state" {
+    let lines: Vec<str> = Vec.new<str>()
+    lines.push("fn first() {}")
+    lines.push("/* start comment")
+    lines.push("   still comment")
+    lines.push("   end */")
+    lines.push("fn last() {}")
+    let rows = highlight_lines(.Rust, lines, 1, 2)
+    assert rows.len() == 2
+    assert rows[0].len() > 0
+    assert rows[1].len() > 0
+    assert rows[0][0].kind == .Comment
+    assert rows[1][0].kind == .Comment
+}
+
+test "map_tone mapping" {
+    assert map_tone(syntax.Tone.Keyword) == .Keyword
+    assert map_tone(syntax.Tone.Addition) == .Keyword
+    assert map_tone(syntax.Tone.Deletion) == .Keyword
+    assert map_tone(syntax.Tone.Type) == .TypeName
+    assert map_tone(syntax.Tone.Function) == .FuncName
+    assert map_tone(syntax.Tone.Punctuation) == .Punct
+    assert map_tone(syntax.Tone.Space) == .Plain
+}
+
+test "load_file_text and save_file_text round-trip" {
+    provide { std.sys.MemFs } {
+        save_file_text("note.blood", "hello\n")?
+        assert load_file_text("note.blood")? == "hello\n"
+    }
+}

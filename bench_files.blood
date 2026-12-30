@@ -1,0 +1,150 @@
+namespace bloodpad
+
+pub struct BenchRow {
+    pub label: str
+    pub bytes: u64
+    pub lines: u64
+    pub load_parse_us: u64
+    pub hl_top_us: u64
+    pub hl_mid_us: u64
+    pub find_us: u64
+    pub matches: u64
+    pub replace_us: u64
+    pub replaced: u64
+    pub save_us: u64
+}
+
+pub fn generate_synthetic_code(target_bytes: u64) -> str {
+    let out = ""
+    let template = "pub fn compute_metric_x(data: Vec<u64>) -> u64 {\n    // synthetic benchmark line\n    let sum: u64 = 0\n    for v in data {\n        sum += v * 42u64\n    }\n    if sum > 1000u64 {\n        return sum / 2u64\n    }\n    return sum * 2u64\n}\n\n"
+    while out.len() < target_bytes {
+        out.push(template)
+    }
+    return out
+}
+
+pub fn bench_one_size(label: str, target_bytes: u64, tmp_path: str) -> BenchRow needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let sample = generate_synthetic_code(target_bytes)
+    save_file_text(tmp_path, sample)?
+
+    let t0 = std.perf.now_ns()
+    let raw = load_file_text(tmp_path)?
+    let buf = TextBuffer.from_text(raw)
+    let t1 = std.perf.now_ns()
+    let load_parse_us = (t1 - t0) / 1000u64
+
+    let t2 = std.perf.now_ns()
+    let _ = highlight_lines(EditorLang.Blood, buf.lines, 0u64, 45u64)
+    let t3 = std.perf.now_ns()
+    let hl_top_us = (t3 - t2) / 1000u64
+
+    let mid_line = buf.lines.len() / 2u64
+    let t4 = std.perf.now_ns()
+    let _ = highlight_lines(EditorLang.Blood, buf.lines, mid_line, 45u64)
+    let t5 = std.perf.now_ns()
+    let hl_mid_us = (t5 - t4) / 1000u64
+
+    let t6 = std.perf.now_ns()
+    let matches_vec = find_all(buf, "compute_metric", true)
+    let t7 = std.perf.now_ns()
+    let find_us = (t7 - t6) / 1000u64
+    let matches_count = matches_vec.len()
+
+    let t8 = std.perf.now_ns()
+    let replaced_count = replace_all(mut buf, "compute_metric", "calc_metric", true)
+    let t9 = std.perf.now_ns()
+    let replace_us = (t9 - t8) / 1000u64
+
+    let t10 = std.perf.now_ns()
+    let out_text = to_text(buf)
+    save_file_text(tmp_path, out_text)?
+    let t11 = std.perf.now_ns()
+    let save_us = (t11 - t10) / 1000u64
+
+    let _cleaned = try {
+        std.sys.Fs.remove(tmp_path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+
+    return BenchRow {
+        label: label.clone(),
+        bytes: sample.len(),
+        lines: buf.lines.len(),
+        load_parse_us: load_parse_us,
+        hl_top_us: hl_top_us,
+        hl_mid_us: hl_mid_us,
+        find_us: find_us,
+        matches: matches_count,
+        replace_us: replace_us,
+        replaced: replaced_count,
+        save_us: save_us,
+    }
+}
+
+priv fn fmt_ms(us: u64) -> str {
+    let whole = us / 1000u64
+    let frac = (us % 1000u64) / 10u64
+    let s = ""
+    std.text.push_u64(mut s, whole)
+    s.push(".")
+    if frac < 10u64 {
+        s.push("0")
+    }
+    std.text.push_u64(mut s, frac)
+    s.push(" ms")
+    return s
+}
+
+pub fn format_bench_report(rows: Vec<BenchRow>) -> str {
+    let report = "| Size | Bytes | Lines | Load+Parse | Highlight (Top 45L) | Highlight (Mid 45L) | Find All | Matches | Replace All | Save |\n"
+    report.push("|------|-------|-------|------------|---------------------|---------------------|----------|---------|-------------|------|\n")
+    for row in rows {
+        report.push("| ")
+        report.push(row.label)
+        report.push(" | ")
+        let b = ""
+        std.text.push_u64(mut b, row.bytes)
+        report.push(b)
+        report.push(" | ")
+        let l = ""
+        std.text.push_u64(mut l, row.lines)
+        report.push(l)
+        report.push(" | ")
+        report.push(fmt_ms(row.load_parse_us))
+        report.push(" | ")
+        report.push(fmt_ms(row.hl_top_us))
+        report.push(" | ")
+        report.push(fmt_ms(row.hl_mid_us))
+        report.push(" | ")
+        report.push(fmt_ms(row.find_us))
+        report.push(" | ")
+        let m = ""
+        std.text.push_u64(mut m, row.matches)
+        report.push(m)
+        report.push(" | ")
+        report.push(fmt_ms(row.replace_us))
+        report.push(" | ")
+        report.push(fmt_ms(row.save_us))
+        report.push(" |\n")
+    }
+    return report
+}
+
+pub fn run_file_benchmarks() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let dir_opt = std.sys.Env.var("TEMP")
+    let dir = match dir_opt {
+        .Some(d) => d,
+        .None => ".",
+    }
+    let tmp_path = std.text.concat(dir, "/bloodpad_bench_tmp.blood")
+
+    let rows: Vec<BenchRow> = Vec.new()
+    rows.push(bench_one_size("10 KB", 10_240u64, tmp_path)?)
+    rows.push(bench_one_size("100 KB", 102_400u64, tmp_path)?)
+    rows.push(bench_one_size("1 MB", 1_048_576u64, tmp_path)?)
+    rows.push(bench_one_size("5 MB", 5_242_880u64, tmp_path)?)
+
+    return format_bench_report(rows)
+}

@@ -1,0 +1,137 @@
+namespace bloodpad
+
+priv fn make_app() -> EditorApp { EditorApp.new_with_welcome() }
+priv fn with_text(content: str) -> EditorApp {
+    let app = make_app()
+    app.tabs[0u64] = make_tab(1u64, "t.blood", .None, .Plain, content, false)
+    app
+}
+
+test "welcome tab initializes cleanly" {
+    let app = make_app()
+    assert app.tabs.len() == 1u64
+    assert app.active == 0u64
+    assert app.dark_theme == true
+    assert app.font_size == 14.0
+    assert app.status_msg == "Ready — BloodPad++"
+    let t = app.tabs[0u64]
+    assert t.title == "welcome.blood"
+    assert t.lang == .Blood
+    assert t.path.is_none()
+    assert !is_dirty(t.buf)
+    assert to_text(t.buf).len() > 0u64
+}
+
+test "new_tab switch_tab cycle_tab close_tab" {
+    let app = make_app()
+    new_tab(mut app)
+    new_tab(mut app)
+    assert app.tabs.len() == 3u64
+    assert app.active == 2u64
+    switch_tab(mut app, 0u64)
+    assert app.active == 0u64
+    cycle_tab(mut app, 1i64)
+    assert app.active == 1u64
+    cycle_tab(mut app, -1i64)
+    assert app.active == 0u64
+    cycle_tab(mut app, -1i64)
+    assert app.active == 2u64
+    close_tab(mut app, 2u64)
+    assert app.tabs.len() == 2u64
+    close_tab(mut app, 0u64)
+    close_tab(mut app, 0u64)
+    assert app.tabs.len() == 1u64
+    assert app.tabs[0u64].title == "untitled"
+}
+
+test "open_document deduplicates existing path and replaces empty initial tab" {
+    let app = make_app()
+    app.tabs[0u64] = make_tab(1u64, "untitled 1", .None, .Plain, "", false)
+    app.next_id = 2u64
+    open_document(mut app, "E:/proj/main.blood", "namespace demo\n")
+    assert app.tabs.len() == 1u64
+    assert app.tabs[0u64].title == "main.blood"
+    assert app.tabs[0u64].path.is_some()
+    assert !is_dirty(app.tabs[0u64].buf)
+    assert app.tabs[0u64].lang == .Blood
+    open_document(mut app, "E:/proj/main.blood", "ignored")
+    assert app.tabs.len() == 1u64
+    assert to_text(app.tabs[0u64].buf) == "namespace demo\n"
+    open_document(mut app, "E:/proj/other.rs", "fn main() {}\n")
+    assert app.tabs.len() == 2u64
+    assert app.active == 1u64
+    assert app.tabs[1u64].lang == .Rust
+}
+
+test "window_title and tab_label reflect dirty state" {
+    let app = make_app()
+    assert window_title(app) == "welcome.blood - BloodPad++"
+    assert tab_label(app.tabs[0u64]) == "welcome.blood"
+    insert_text(mut app.tabs[0u64].buf, "x")
+    assert window_title(app) == "*welcome.blood - BloodPad++"
+    assert tab_label(app.tabs[0u64]) == "● welcome.blood"
+}
+
+test "zoom clamping and theme/wrap/eol/lang toggles" {
+    let app = make_app()
+    toggle_theme(mut app)
+    assert app.dark_theme == false
+    toggle_wrap(mut app)
+    assert app.word_wrap == true
+    for i in 0..8 { zoom_in(mut app) }
+    assert app.font_size == 28.0
+    for i in 0..10 { zoom_out(mut app) }
+    assert app.font_size == 10.0
+    zoom_reset(mut app)
+    assert app.font_size == 14.0
+    cycle_lang(mut app)
+    assert app.tabs[0u64].lang == .Rust
+    toggle_eol(mut app)
+    assert app.tabs[0u64].buf.eol == .CrLf
+    toggle_eol(mut app)
+    assert app.tabs[0u64].buf.eol == .Lf
+}
+
+test "find jump_next jump_prev replace_current replace_all" {
+    let app = with_text("one two one two one")
+    app.find_query = "one"
+    app.replace_text = "ONE"
+    app.case_sensitive = true
+    refresh_matches(mut app)
+    assert app.matches.len() == 3u64
+    jump_next_match(mut app)
+    assert app.active_match == 1u64
+    jump_next_match(mut app)
+    assert app.active_match == 2u64
+    jump_next_match(mut app)
+    assert app.active_match == 0u64
+    jump_prev_match(mut app)
+    assert app.active_match == 2u64
+    jump_prev_match(mut app)
+    assert app.active_match == 1u64
+    replace_current_match(mut app)
+    assert to_text(app.tabs[0u64].buf) == "one two ONE two one"
+    replace_all_matches(mut app)
+    assert to_text(app.tabs[0u64].buf) == "ONE two ONE two ONE"
+    assert app.matches.len() == 0u64
+}
+
+test "apply_goto_line valid and invalid input + ensure_caret_visible" {
+    let app = with_text("l1\nl2\nl3\nl4\nl5\nl6")
+    app.goto_text = "4"
+    let ok = apply_goto_line(mut app)
+    assert ok == true
+    assert app.tabs[0u64].buf.caret.line == 3u64
+    assert app.show_goto == false
+    assert app.focus == .Editor
+    app.goto_text = "nope"
+    assert apply_goto_line(mut app) == false
+    assert app.status_msg == "Invalid line number"
+    app.tabs[0u64].buf.caret.line = 5u64
+    app.tabs[0u64].scroll_line = 0u64
+    ensure_caret_visible(mut app, 3u64)
+    assert app.tabs[0u64].scroll_line == 3u64
+    app.tabs[0u64].buf.caret.line = 1u64
+    ensure_caret_visible(mut app, 3u64)
+    assert app.tabs[0u64].scroll_line == 1u64
+}

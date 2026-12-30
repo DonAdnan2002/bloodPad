@@ -1,0 +1,37 @@
+namespace bloodpad
+
+test "generate_synthetic_code meets target size" {
+    let code = generate_synthetic_code(2048u64)
+    assert code.len() >= 2048u64
+    assert std.text.contains(code, "compute_metric")
+}
+
+test "bench_one_size runs cleanly under MemFs" {
+    provide { std.sys.MemFs } {
+        let row = bench_one_size("2 KB", 2048u64, "/bench.blood")?
+        assert row.bytes >= 2048u64
+        assert row.lines > 10u64
+        assert row.matches > 0u64
+        assert row.replaced == row.matches
+    }
+}
+
+test "format_bench_report renders markdown table" {
+    let rows: Vec<BenchRow> = Vec.new()
+    rows.push(BenchRow {
+        label: "10 KB",
+        bytes: 10240u64,
+        lines: 100u64,
+        load_parse_us: 1250u64,
+        hl_top_us: 40u64,
+        hl_mid_us: 45u64,
+        find_us: 80u64,
+        matches: 25u64,
+        replace_us: 120u64,
+        replaced: 25u64,
+        save_us: 90u64,
+    })
+    let report = format_bench_report(rows)
+    assert std.text.contains(report, "| Size |")
+    assert std.text.contains(report, "10 KB")
+}

@@ -1,0 +1,53 @@
+namespace bloodpad
+
+pub fn update_editor_ui_inner(mut s: UiState, move msg: EditorMsg, move cmds: ui.Cmds<EditorMsg>) -> ui.Cmds<EditorMsg> {
+    move cmds
+}
+
+test "draw_editor_ui renders dark theme welcome tab" {
+    let state = UiState { app: EditorApp.new_with_welcome(), pending: .None, dragging: false }
+    let w = ui.Scene.open<EditorMsg>(16384u64, 1200.0, 800.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_editor_ui)
+    assert(state.app.tabs.len() == 1u64)
+}
+
+test "draw_editor_ui renders light theme and find replace goto bar" {
+    let state = UiState { app: EditorApp.new_with_welcome(), pending: .None, dragging: false }
+    state.app.dark_theme = false
+    state.app.show_find = true
+    state.app.show_replace = true
+    state.app.show_goto = true
+    let w = ui.Scene.open<EditorMsg>(16384u64, 1200.0, 800.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_editor_ui)
+    assert(state.app.dark_theme == false)
+    assert(state.app.show_find == true)
+}
+
+test "update_editor_ui dispatches tab zoom and theme messages" {
+    let state = UiState { app: EditorApp.new_with_welcome(), pending: .None, dragging: false }
+    let w = ui.Scene.open<EditorMsg>(16384u64, 1200.0, 800.0)
+    ui.dispatch_with(mut w, mut state, EditorMsg.NewTab, draw_editor_ui, update_editor_ui)
+    ui.dispatch_with(mut w, mut state, EditorMsg.ZoomIn, draw_editor_ui, update_editor_ui)
+    ui.dispatch_with(mut w, mut state, EditorMsg.ToggleTheme, draw_editor_ui, update_editor_ui)
+    ui.dispatch_with(mut w, mut state, EditorMsg.CycleLang, draw_editor_ui, update_editor_ui)
+    ui.dispatch_with(mut w, mut state, EditorMsg.ToggleEol, draw_editor_ui, update_editor_ui)
+    assert(state.app.tabs.len() == 2u64)
+    assert(state.app.font_size == 16.0)
+}
+
+test "update_editor_ui toggles and closes find replace goto bars" {
+    let state = UiState { app: EditorApp.new_with_welcome(), pending: .None, dragging: false }
+    let w = ui.Scene.open<EditorMsg>(16384u64, 1200.0, 800.0)
+    ui.dispatch_with(mut w, mut state, EditorMsg.ToggleFind, draw_editor_ui, update_editor_ui)
+    assert(state.app.show_find == true)
+    ui.dispatch_with(mut w, mut state, EditorMsg.ToggleReplace, draw_editor_ui, update_editor_ui)
+    assert(state.app.show_replace == true)
+    ui.dispatch_with(mut w, mut state, EditorMsg.ToggleGoto, draw_editor_ui, update_editor_ui)
+    assert(state.app.show_goto == true)
+    ui.dispatch_with(mut w, mut state, EditorMsg.CloseBars, draw_editor_ui, update_editor_ui)
+    assert(state.app.show_find == false)
+    assert(state.app.show_replace == false)
+    assert(state.app.show_goto == false)
+}

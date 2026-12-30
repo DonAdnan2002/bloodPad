@@ -1,0 +1,226 @@
+namespace bloodpad
+
+@derive(Copy, std.Eq, std.Show)
+pub enum FocusArea { Editor, FindInput, ReplaceInput, GotoInput }
+
+pub struct TabDoc {
+    pub id: u64
+    pub title: str
+    pub path: Option<str>
+    pub lang: EditorLang
+    pub buf: TextBuffer
+    pub scroll_line: u64
+    pub scroll_col: u64
+}
+
+pub struct EditorApp {
+    pub tabs: Vec<TabDoc>
+    pub active: u64
+    pub next_id: u64
+    pub dark_theme: bool
+    pub word_wrap: bool
+    pub font_size: f32
+    pub focus: FocusArea
+    pub show_find: bool
+    pub show_replace: bool
+    pub show_goto: bool
+    pub find_query: str
+    pub replace_text: str
+    pub goto_text: str
+    pub case_sensitive: bool
+    pub matches: Vec<SearchMatch>
+    pub active_match: u64
+    pub status_msg: str
+}
+
+priv fn num_str(n: u64) -> str {
+    let s: str = ""
+    std.text.push_u64(mut s, n)
+    s
+}
+pub fn basename(path: str) -> str {
+    let (i, last, seen) = (0u64, 0u64, false)
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == 47u8 || b == 92u8 {
+            last = i + 1u64
+            seen = true
+        }
+        i += 1u64
+    }
+    if !seen { return path.clone() }
+    path[last..path.len()].clone()
+}
+priv fn welcome_text() -> str { "namespace demo\n\n// BloodPad++ welcome\npub fn greet(name: str) -> str {\n    let msg = std.text.concat(\"Hello, \", name)\n    return msg\n}\n\n// Ctrl+N/O/S  new / open / save\n// Ctrl+F/H/G  find / replace / goto\n// Ctrl+D/L    duplicate / delete line\n// Ctrl+/      toggle line comment\n// Ctrl+Z/Y    undo / redo\n// Ctrl+Tab    cycle tabs\n// Ctrl+/-/0   zoom in / out / reset" }
+priv fn make_tab(id: u64, move title: str, move path: Option<str>, lang: EditorLang, content: str, saved: bool) -> TabDoc {
+    let b = TextBuffer.from_text(content)
+    if saved { mark_saved(mut b) }
+    TabDoc { id, title, path, lang, buf: b, scroll_line: 0u64, scroll_col: 0u64 }
+}
+pub fn EditorApp.new_with_welcome() -> EditorApp {
+    let tabs: Vec<TabDoc> = []
+    tabs.push(make_tab(1u64, "welcome.blood", .None, .Blood, welcome_text(), false))
+    EditorApp {
+        tabs, active: 0u64, next_id: 2u64, dark_theme: true, word_wrap: false, font_size: 14.0,
+        focus: FocusArea.Editor, show_find: false, show_replace: false, show_goto: false,
+        find_query: "", replace_text: "", goto_text: "", case_sensitive: false,
+        matches: [], active_match: 0u64, status_msg: "Ready — BloodPad++"
+    }
+}
+pub fn new_tab(mut app: EditorApp) {
+    let title = std.text.concat("untitled ", num_str(app.next_id))
+    app.tabs.push(make_tab(app.next_id, move title, .None, .Plain, "", false))
+    app.active = app.tabs.len() - 1u64
+    app.next_id += 1u64
+    app.matches = []
+    app.active_match = 0u64
+    app.status_msg = "New tab"
+}
+pub fn open_document(mut app: EditorApp, path: str, content: str) {
+    let i: u64 = 0
+    while i < app.tabs.len() {
+        if app.tabs[i].path is .Some(p) && p == path {
+            switch_tab(mut app, i)
+            app.status_msg = std.text.concat("Opened ", basename(path))
+            return
+        }
+        i += 1u64
+    }
+    let (title, lang) = (basename(path), detect_lang(path))
+    if app.tabs.len() == 1u64 {
+        let first = app.tabs[0u64]
+        if first.path.is_none() && !is_dirty(first.buf) && to_text(first.buf) == "" {
+            app.tabs[0u64] = make_tab(first.id, move title, .Some(path.clone()), lang, content, true)
+            app.status_msg = std.text.concat("Opened ", basename(path))
+            refresh_matches(mut app)
+            return
+        }
+    }
+    app.tabs.push(make_tab(app.next_id, move title, .Some(path.clone()), lang, content, true))
+    app.active = app.tabs.len() - 1u64
+    app.next_id += 1u64
+    app.status_msg = std.text.concat("Opened ", basename(path))
+    refresh_matches(mut app)
+}
+pub fn close_tab(mut app: EditorApp, idx: u64) {
+    if idx >= app.tabs.len() { return }
+    let _ = std.Vec.try_remove(mut app.tabs, idx)
+    if app.tabs.len() == 0u64 {
+        app.tabs.push(make_tab(app.next_id, "untitled", .None, .Plain, "", false))
+        app.next_id += 1u64
+        app.active = 0u64
+    } else if app.active >= app.tabs.len() {
+        app.active = app.tabs.len() - 1u64
+    } else if idx < app.active && app.active > 0u64 {
+        app.active -= 1u64
+    }
+    app.matches = []
+    app.active_match = 0u64
+    app.status_msg = "Closed tab"
+}
+pub fn switch_tab(mut app: EditorApp, idx: u64) {
+    if app.tabs.len() == 0u64 { return }
+    app.active = if idx >= app.tabs.len() { app.tabs.len() - 1u64 } else { idx }
+    if app.show_find { refresh_matches(mut app) }
+    app.status_msg = std.text.concat("Tab: ", app.tabs[app.active].title)
+}
+pub fn cycle_tab(mut app: EditorApp, delta: i64) {
+    let n = app.tabs.len()
+    if n == 0u64 { return }
+    let step = if delta < 0i64 { ((-delta).to_u64()) % n } else { (delta.to_u64()) % n }
+    let next = if delta < 0i64 {
+        if app.active >= step { app.active - step } else { n - (step - app.active) }
+    } else { (app.active + step) % n }
+    switch_tab(mut app, next)
+}
+pub fn window_title(app: EditorApp) -> str {
+    let t = app.tabs[app.active]
+    if is_dirty(t.buf) { return std.text.concat("*", std.text.concat(t.title, " - BloodPad++")) }
+    std.text.concat(t.title, " - BloodPad++")
+}
+pub fn tab_label(tab: TabDoc) -> str {
+    if is_dirty(tab.buf) { return std.text.concat("● ", tab.title) }
+    tab.title.clone()
+}
+pub fn toggle_theme(mut app: EditorApp) { app.dark_theme = !app.dark_theme }
+pub fn toggle_wrap(mut app: EditorApp) { app.word_wrap = !app.word_wrap }
+pub fn zoom_in(mut app: EditorApp) {
+    let next = app.font_size + 2.0
+    app.font_size = if next > 28.0 { 28.0 } else { next }
+}
+pub fn zoom_out(mut app: EditorApp) {
+    let next = app.font_size - 2.0
+    app.font_size = if next < 10.0 { 10.0 } else { next }
+}
+pub fn zoom_reset(mut app: EditorApp) { app.font_size = 14.0 }
+pub fn cycle_lang(mut app: EditorApp) {
+    app.tabs[app.active].lang = next_lang(app.tabs[app.active].lang)
+    app.status_msg = std.text.concat("Language: ", lang_name(app.tabs[app.active].lang))
+}
+pub fn toggle_eol(mut app: EditorApp) {
+    let cur = app.tabs[app.active].buf.eol
+    app.tabs[app.active].buf.eol = if cur == .Lf { .CrLf } else { .Lf }
+    app.status_msg = "EOL toggled"
+}
+pub fn ensure_caret_visible(mut app: EditorApp, visible_rows: u64) {
+    let line = app.tabs[app.active].buf.caret.line
+    let rows = if visible_rows == 0u64 { 1u64 } else { visible_rows }
+    let top = app.tabs[app.active].scroll_line
+    if line < top { app.tabs[app.active].scroll_line = line }
+    else if line >= top + rows { app.tabs[app.active].scroll_line = (line + 1u64) - rows }
+}
+pub fn refresh_matches(mut app: EditorApp) {
+    app.matches = find_all(app.tabs[app.active].buf, app.find_query, app.case_sensitive)
+    app.active_match = if app.matches.len() == 0u64 { 0u64 } else if app.active_match >= app.matches.len() { app.matches.len() - 1u64 } else { app.active_match }
+}
+priv fn select_match(mut app: EditorApp, idx: u64) {
+    let m = app.matches[idx]
+    let tab = app.active
+    app.tabs[tab].buf.caret = Pos { line: m.line, col: m.start }
+    app.tabs[tab].buf.anchor = .Some(Pos { line: m.line, col: m.end })
+    app.tabs[tab].scroll_line = if m.line > 2u64 { m.line - 2u64 } else { 0u64 }
+    app.active_match = idx
+    app.status_msg = std.text.concat("Match ", std.text.concat(num_str(idx + 1u64), std.text.concat("/", num_str(app.matches.len()))))
+}
+pub fn jump_next_match(mut app: EditorApp) {
+    refresh_matches(mut app)
+    if app.matches.len() == 0u64 { app.status_msg = "No matches"; return }
+    let next = if app.active_match + 1u64 >= app.matches.len() { 0u64 } else { app.active_match + 1u64 }
+    select_match(mut app, next)
+}
+pub fn jump_prev_match(mut app: EditorApp) {
+    refresh_matches(mut app)
+    if app.matches.len() == 0u64 { app.status_msg = "No matches"; return }
+    let prev = if app.active_match == 0u64 { app.matches.len() - 1u64 } else { app.active_match - 1u64 }
+    select_match(mut app, prev)
+}
+pub fn replace_current_match(mut app: EditorApp) {
+    refresh_matches(mut app)
+    if app.matches.len() == 0u64 || app.active_match >= app.matches.len() { app.status_msg = "No match to replace"; return }
+    let m = app.matches[app.active_match]
+    let tab = app.active
+    replace_range(mut app.tabs[tab].buf, m, app.replace_text)
+    refresh_matches(mut app)
+    if app.matches.len() > 0u64 {
+        let idx = if app.active_match >= app.matches.len() { 0u64 } else { app.active_match }
+        select_match(mut app, idx)
+    }
+    app.status_msg = "Replaced match"
+}
+pub fn replace_all_matches(mut app: EditorApp) {
+    let tab = app.active
+    let count = replace_all(mut app.tabs[tab].buf, app.find_query, app.replace_text, app.case_sensitive)
+    refresh_matches(mut app)
+    app.status_msg = std.text.concat("Replaced ", std.text.concat(num_str(count), " matches"))
+}
+pub fn apply_goto_line(mut app: EditorApp) -> bool {
+    let res: Option<u64> = try std.num.parse_u64(app.goto_text)
+    let .Some(parsed) = res else { app.status_msg = "Invalid line number"; return false }
+    let tab = app.active
+    goto_line(mut app.tabs[tab].buf, parsed)
+    app.tabs[tab].scroll_line = if app.tabs[tab].buf.caret.line > 2u64 { app.tabs[tab].buf.caret.line - 2u64 } else { 0u64 }
+    app.show_goto = false
+    app.focus = FocusArea.Editor
+    app.status_msg = std.text.concat("Go to line ", num_str(parsed))
+    true
+}
